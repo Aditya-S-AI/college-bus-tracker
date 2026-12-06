@@ -3,3 +3,9 @@ node_modules
 .env.local
 dist
 *.log
+
+# Tool caches (Freebuff desktop, etc.)
+.freebuff/
+
+# Microsoft Office lock files created while a file is open
+~$*

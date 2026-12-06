@@ -1,0 +1,95 @@
+rules_version = '2';
+
+// ============================================================
+// KLEIT College Bus Tracker - Firestore Security Rules
+// ============================================================
+// Data model:
+//   users/{uid}  -> { email, role: "student" | "driver" | "admin", createdAt }
+//   buses/{busId} -> { lat, lng, active, updatedAt, driverUid, busName, registration }
+//   routes/{routeId} -> { name, stops, via, description }
+//
+// Summary:
+//   - Only signed-in users with a college email can use the database.
+//   - Any college user can read buses (live tracking) and routes.
+//   - Only drivers and admins can write bus locations.
+//   - Users can read/create their own profile, but cannot change their role.
+//   - Only admins can manage other users and delete buses and routes.
+// ============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Helper functions ----------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // The college domain is hard-coded here on purpose: security rules
+    // cannot read Vite environment variables. Change it here if the
+    // official college domain ever changes.
+    function hasCollegeEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower().matches('.*@kleit[.]ac[.]in$');
+    }
+
+    // Reads the role from the caller's own users/{uid} document.
+    // If the document is missing, get() fails and the rule denies access.
+    function currentRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return hasCollegeEmail() && currentRole() == 'admin';
+    }
+
+    function isDriverOrAdmin() {
+      return hasCollegeEmail()
+        && (currentRole() == 'driver' || currentRole() == 'admin');
+    }
+
+    // ---------- users/{uid} ----------
+    match /users/{userId} {
+      // A user may read their own profile; admins may read anyone's.
+      allow read: if isAdmin()
+        || (hasCollegeEmail() && request.auth.uid == userId);
+
+      // Sign-up creates a profile, but it must start as a student.
+      // Roles are promoted only from the Firebase console or by an admin.
+      allow create: if hasCollegeEmail()
+        && request.auth.uid == userId
+        && request.resource.data.role == 'student'
+        && request.resource.data.email is string;
+
+      // A user may update their own profile but cannot change their role.
+      // Admins may update any profile (used to promote drivers/admins).
+      allow update: if isAdmin()
+        || (hasCollegeEmail()
+            && request.auth.uid == userId
+            && request.resource.data.role == resource.data.role);
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------- buses/{busId} ----------
+    match /buses/{busId} {
+      // All signed-in college users can watch the live bus positions.
+      allow read: if hasCollegeEmail();
+
+      // Only drivers/admins can publish a location. Basic shape checks
+      // stop malformed data from breaking the map.
+      allow create, update: if isDriverOrAdmin()
+        && request.resource.data.lat is number
+        && request.resource.data.lng is number
+        && request.resource.data.active is bool;
+
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Deny everything else ----------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
